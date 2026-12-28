@@ -1,0 +1,64 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: |
+          python3 - << 'PY'
+          import zlib, struct, os
+          W = H = 1024
+          raw = b''
+          for y in range(H):
+              raw += b'\x00' + b''.join(bytes((0, 120 + int(80 * y / H), 200)) for _ in range(W))
+          def chunk(t, d):
+              c = t + d
+              return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+          os.makedirs('U60Phone/Assets.xcassets/AppIcon.appiconset', exist_ok=True)
+          open('U60Phone/Assets.xcassets/AppIcon.appiconset/icon-1024.png', 'wb').write(png)
+          PY
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild \
+            -project U60Phone.xcodeproj \
+            -scheme U60Phone \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          rm -rf Payload U60Phone-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r U60Phone-unsigned.ipa Payload
+          ls -lh U60Phone-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: U60Phone-unsigned-ipa
+          path: U60Phone-unsigned.ipa
+          if-no-files-found: error
